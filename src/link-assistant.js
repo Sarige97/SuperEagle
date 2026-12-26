@@ -8,11 +8,14 @@ function openLinkAssistant(id=current){
  const eligible=eligibleLinks(id);
  if(!eligible.length){toast('暂无未关联的词，先添加几个关键词吧');return}
  const pool=[word(id),...eligible];
- const indexId=identity(),cached=vecIndex?.identity===indexId?vecIndex.rows:{};
- const pending=pool.filter(w=>cached[w.id]?.name!==vectorText(w));
+ const indexId=identity();
+ let cached=vecIndex?.identity===indexId?vecIndex.rows:{};
+ let pending=pool.filter(w=>cached[w.id]?.name!==vectorText(w));
  let ready=!!(lang.url&&lang.model&&embedding.url&&embedding.model);
  try{new URL(lang.url);new URL(embedding.url)}catch{ready=false}
  const first=!!pending.length, provider=config.provider;
+ // One Go conversation per open dialog. Retries reuse the same opaque ID.
+ const session=provider==='go'&&nativeMode?{sessionId:crypto.randomUUID()}:{};
  dialog('帮我找关联',`<div id="analyzeBody">
   <div class="row linkFocus">${thumb(id)}<b class="cut grow">${itemName(id)}</b><span class="hint">${eligible.length} 个可选词</span></div>
   ${nativeMode?`<div class="list">
@@ -40,10 +43,11 @@ function openLinkAssistant(id=current){
   const active=()=>body.isConnected&&modal.open&&identity()===indexId;
   for(const input of body.querySelectorAll('input'))input.value='';
   for(const b of body.querySelectorAll('button'))b.disabled=true;
-  building=true;
+  building=true;let stage='API 设置';
   try{
    const keySlot=await activeKeySlot(provider,embedding);
    if(!active())return;
+   stage='向量模型';
    const rows={};let dims=0;
    for(const w of pool)if(cached[w.id]?.name===vectorText(w)){
     rows[w.id]=cached[w.id];dims=rows[w.id].v.length
@@ -63,10 +67,13 @@ function openLinkAssistant(id=current){
     })
    }
    if(!active())return;
-   if(first){
+   if(pending.length){
     const fresh={identity:indexId,rows:{...cached,...rows}};
     await indexStore(fresh);if(!active())return;
-    vecIndex=fresh;render()
+    // A chat error must not cause another paid vector request on retry.
+    vecIndex=fresh;cached=fresh.rows;pending=[];
+    body.querySelector('.info').textContent='向量已保存。重试只向 '+new URL(lang.url).origin+' 的语言模型发送词名、标签、候选编号和相似度。服务商可能计费。';
+    render()
    }
    const v=rows[id].v;
    const nearest=eligible.map(w=>{
@@ -74,9 +81,10 @@ function openLinkAssistant(id=current){
     for(let i=0;i<v.length;i++)score+=v[i]*other.v[i];
     return {id:w.id,name:other.name,score:Math.max(-1,Math.min(1,score))}
    }).sort((a,b)=>b.score-a.score).slice(0,32);
+   stage='语言模型';
    status.textContent='正在筛选候选词并拟定连线文字…';
    const proposals=await window.__TAURI__.core.invoke('propose_links',{
-    endpoint:lang.url,model:lang.model,keySlot,subject:rows[id].name,candidates:nearest
+    endpoint:lang.url,model:lang.model,keySlot,subject:rows[id].name,candidates:nearest,...session
    });
    if(!active())return;
    const reasons=new Map(proposals.filter(r=>typeof r?.reason==='string'&&r.reason.trim()).map(r=>[r.id,r.reason.trim().slice(0,40)]));
@@ -84,7 +92,7 @@ function openLinkAssistant(id=current){
    if(picked.length)showProposals(id,picked,true);
    else status.textContent='模型没有选出合适的关联，可以改用本地推荐。'
   }catch(error){
-   if(active())status.textContent='分析未完成，词条已保留。'+String(error).slice(0,140);
+   if(active())status.textContent=stage+' · '+String(error).slice(0,140)+' 词条已保留。';
   }finally{
    building=false;
    for(const b of body.querySelectorAll('button'))b.disabled=false;

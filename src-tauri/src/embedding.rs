@@ -150,6 +150,44 @@ fn check_status(status: u32) -> Result<(), String> {
     }
 }
 
+// Only report known error categories. Error bodies may echo submitted text,
+// headers or account details and must never be sent to the UI or logs.
+fn api_failure(status: u32, raw: &[u8]) -> String {
+    let generic = check_status(status).err().unwrap_or_else(|| "模型请求未完成。".into());
+    let Ok(json) = serde_json::from_slice::<Value>(raw) else { return generic };
+    let desc = ["/error/message","/error/code","/error/type","/message","/type","/code","/error"]
+        .iter()
+        .filter_map(|path| json.pointer(path).and_then(Value::as_str))
+        .collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let reason = if desc.contains("session") {
+        "服务商未接受会话标识，请重新打开关联窗口。"
+    } else if desc.contains("region") || desc.contains("location") {
+        "当前账户的区域设置不支持这个模型。"
+    } else if desc.contains("coding agent") || desc.contains("coding tool") || desc.contains("unsupported client") {
+        "服务商限制了当前客户端或使用场景。"
+    } else if desc.contains("context length") || desc.contains("context_length") {
+        "输入文字超过了模型上下文长度。"
+    } else if desc.contains("model") && ["invalid","unknown","not found","not supported","not available"].iter().any(|s| desc.contains(s)) {
+        "当前模型不可用，请刷新列表并核对模型名称与权限。"
+    } else if desc.contains("quota") || desc.contains("balance") || desc.contains("insufficient") {
+        "请检查账户余额和可用额度。"
+    } else {
+        return generic;
+    };
+    format!("{reason}（HTTP {status}）")
+}
+
+fn chat_session<'a>(slot: &str, id: Option<&'a str>) -> Result<Option<&'a str>, String> {
+    if slot != "go" { return Ok(None) }
+    let id = id.ok_or("缺少 Go 会话标识。")?;
+    if id.len()!=36 || !id.bytes().enumerate().all(|(n,b)| {
+        if matches!(n,8|13|18|23) { b==b'-' } else { b.is_ascii_hexdigit() }
+    }) {
+        return Err("Go 会话标识无效。".into());
+    }
+    Ok(Some(id))
+}
+
 // Use only the Windows system library. The session is synchronous, short-lived
 // and confined to the blocking task. No proxy, redirects, cookies, or integrated
 // authentication. All certificate checks are the WinHTTP defaults.
@@ -240,7 +278,7 @@ mod transport {
         value.encode_utf16().chain(Some(0)).collect()
     }
 
-    pub(super) fn request(url: &Url, key: &str, payload: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    pub(super) fn request(url: &Url, key: &str, payload: Option<&[u8]>, session_id: Option<&str>) -> Result<Vec<u8>, String> {
         let verb = wide(if payload.is_some() { "POST" } else { "GET" });
         let body = payload.unwrap_or_default();
         let port = url.port_or_known_default().ok_or(super::INVALID_URL)?;
@@ -250,6 +288,11 @@ mod transport {
         let mut headers = String::from("Accept: application/json\r\n");
         if payload.is_some() {
             headers.push_str("Content-Type: application/json\r\n");
+        }
+        if let Some(id) = session_id {
+            headers.push_str("x-opencode-session: ");
+            headers.push_str(id);
+            headers.push_str("\r\n");
         }
         if !key.is_empty() {
             headers.push_str("Authorization: Bearer ");
@@ -264,7 +307,7 @@ mod transport {
         // Request, connection and session are dropped in that order on all exits.
         unsafe {
             let session = Handle::new(WinHttpOpen(
-                wide("SuperEagle").as_ptr(),
+                wide(concat!("SuperEagle/",env!("CARGO_PKG_VERSION"))).as_ptr(),
                 NO_PROXY,
                 null(),
                 null(),
@@ -312,7 +355,8 @@ mod transport {
                 &mut size,
                 null_mut(),
             ))?;
-            super::check_status(status)?;
+            if (300..=399).contains(&status) { super::check_status(status)?; }
+            let failed = !(200..=299).contains(&status);
             let mut result = Vec::new();
             let mut chunk = [0u8; 16384];
             loop {
@@ -327,7 +371,11 @@ mod transport {
                     &mut read,
                 ))?;
                 if read == 0 {
+                    if failed { return Err(super::api_failure(status, &result)); }
                     return Ok(result);
+                }
+                if failed && result.len() + read as usize > 32 * 1024 {
+                    return Err(super::api_failure(status, &[]));
                 }
                 if result.len() + read as usize > LIMIT {
                     return Err("接口响应过大，请减少批量大小。".into());
@@ -456,7 +504,7 @@ pub async fn list_models(endpoint: String, key_slot: String) -> Result<Vec<Strin
     let url = endpoint_url(&endpoint)?;
     let api_key = request_key(&key_slot, &endpoint)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let response = transport::request(&url, &api_key, None)?;
+        let response = transport::request(&url, &api_key, None, None)?;
         model_ids(&response, &api_key)
     })
     .await
@@ -468,14 +516,16 @@ pub async fn propose_links(
     endpoint: String,
     model: String,
     key_slot: String,
+    session_id: Option<String>,
     subject: String,
     candidates: Vec<Value>,
 ) -> Result<Vec<Value>, String> {
     let url = endpoint_url(&endpoint)?;
+    let session = chat_session(&key_slot, session_id.as_deref())?.map(str::to_owned);
     let api_key = request_key(&key_slot, &endpoint)?;
     let (body, allowed) = link_body(&model, &api_key, &subject, &candidates)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let response = transport::request(&url, &api_key, Some(&body))?;
+        let response = transport::request(&url, &api_key, Some(&body), session.as_deref())?;
         suggested_links(&response, &allowed)
     })
     .await
@@ -494,7 +544,7 @@ pub async fn run_embeddings(
     let body = request_body(&model, &input, &api_key)?;
     let count = input.len();
     tauri::async_runtime::spawn_blocking(move || {
-        let response = transport::request(&url, &api_key, Some(&body))?;
+        let response = transport::request(&url, &api_key, Some(&body), None)?;
         vectors(&response, count)
     })
     .await
@@ -606,6 +656,20 @@ mod tests {
     }
 
     #[test]
+    fn go_chat_only_uses_a_valid_session_and_safe_errors() {
+        let id = "12345678-1234-4234-8234-123456789abc";
+        assert_eq!(chat_session("go", Some(id)).unwrap(), Some(id));
+        assert!(chat_session("go", None).is_err());
+        assert!(chat_session("go", Some("x\r\nsecret")).is_err());
+        assert!(chat_session("custom", Some(id)).unwrap().is_none());
+        for err in [json!({"type":"MissingSessionID"}),json!({"error":{"type":"MissingSessionID","message":"secret"}})] {
+            let msg = api_failure(400, err.to_string().as_bytes());
+            assert!(msg.contains("会话标识") && msg.contains("400") && !msg.contains("secret"));
+        }
+        assert!(!api_failure(400, br#"{"error":{"message":"secret"}}"#).contains("secret"));
+    }
+
+    #[test]
     fn loopback_dry_run() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
@@ -635,6 +699,8 @@ mod tests {
                 assert!(header.starts_with(&format!("{method} /inference/go/{path} ")));
                 let header = header.to_ascii_lowercase();
                 assert!(header.contains("authorization: bearer mock-token\r\n"));
+                assert!(header.contains("user-agent: supereagle/"));
+                assert_eq!(header.contains("x-opencode-session: 12345678-1234-4234-8234-123456789abc\r\n"), method=="POST");
                 let len: usize = header
                     .lines()
                     .find_map(|line| line.strip_prefix("content-length:"))
@@ -655,7 +721,7 @@ mod tests {
             }
         });
         let models = endpoint_url(&format!("{base}/v1/models")).unwrap();
-        let raw = transport::request(&models, "mock-token", None).unwrap();
+        let raw = transport::request(&models, "mock-token", None, None).unwrap();
         assert_eq!(model_ids(&raw, "mock-token").unwrap(), ["demo"]);
         let (body, allowed) = link_body(
             "demo",
@@ -665,7 +731,7 @@ mod tests {
         )
         .unwrap();
         let chat = endpoint_url(&format!("{base}/openai/v1/chat/completions")).unwrap();
-        let raw = transport::request(&chat, "mock-token", Some(&body)).unwrap();
+        let raw = transport::request(&chat, "mock-token", Some(&body), Some("12345678-1234-4234-8234-123456789abc")).unwrap();
         assert_eq!(
             suggested_links(&raw, &allowed).unwrap(),
             vec![json!({"id":1,"reason":"黑白配色"})]

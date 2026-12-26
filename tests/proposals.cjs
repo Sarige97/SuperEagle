@@ -93,6 +93,7 @@ const file={type:'file',title:'本地附件.bin',value:'data:application/octet-s
   assert.deepEqual(embedding.input,[expected[20],...Object.values(expected).slice(0,20)]);
   assert.equal(req.endpoint,go+'/openai/v1/chat/completions');
   assert.equal(req.model,flash);
+  assert.match(req.sessionId,/^[0-9a-f-]{36}$/);
   assert.equal(req.subject,expected[20]);
   assert.equal(req.candidates.length,20);
   assert(req.candidates.every((c,i,a)=>!i||a[i-1].score>=c.score));
@@ -110,6 +111,11 @@ const file={type:'file',title:'本地附件.bin',value:'data:application/octet-s
   assert.deepEqual(requests.filter(c=>c.cmd==='run_embeddings').map(c=>c.input.length),[21,1]);
   assert.deepEqual(requests[2].input,[expected[2]+' / 新标签']);
   assert(!requests[3].candidates.some(c=>[0,1,20].includes(c.id)));
+  assert.notEqual(requests[3].sessionId,req.sessionId);
+  await p.click('#runProposals');
+  await p.waitForFunction(()=>!document.getElementById('runProposals').disabled);
+  assert.equal(requests.length,5);
+  assert.equal(requests.pop().sessionId,requests[3].sessionId,'reuse the session on a retry');
   assert(requests.every(c=>c.keySlot==='go'));
   assert.equal(writes.length,1,'Go should use the same saved key for both models and repeated requests');
 
@@ -163,7 +169,7 @@ const file={type:'file',title:'本地附件.bin',value:'data:application/octet-s
   ]);
   for(const c of requests){
    assert.deepEqual(Object.keys(c).sort(),c.cmd==='run_embeddings'?
-    ['cmd','endpoint','input','keySlot','model']:['candidates','cmd','endpoint','keySlot','model','subject']);
+    ['cmd','endpoint','input','keySlot','model']:['candidates','cmd','endpoint','keySlot','model',...(c.keySlot==='go'?['sessionId']:[]),'subject']);
    const payload=JSON.stringify(c);
    for(const value of [png,thumbnail,file.title,file.value,'候选词的私密笔记','仅本机保留的备注',marker]){
     assert(!payload.includes(value),'private material reached '+c.cmd);
