@@ -48,7 +48,10 @@ async function runIsolated(browser, test) {
 async function modelSettings(page) {
   await page.locator('header [title="设置"]').click();
   await page.locator('[data-tab="model"]').click();
+  assert.equal(await page.locator('[data-tab="language"]').count(),0);
+  assert.equal(await page.locator('#modal input[type="password"]:visible').count(),1);
   assert.equal(await page.inputValue('#key'),'');
+  assert(await page.locator('#llmModel').isVisible());
 }
 
 async function checkNoSecrets(page) {
@@ -75,13 +78,39 @@ async function checkNoSecrets(page) {
 }
 
 async function nativeTests(page) {
-  const calls=[], unexpected=[];
+  const calls=[], unexpected=[], writes=[], lists=[];
+  // Simulate only the slot's existence and destination binding. Nothing can retrieve a raw key.
+  const slots=new Map();
   let invalid=false, exported;
   await page.exposeFunction('mockNative',async (cmd,args)=>{
+    if(cmd!=='save_model_key'&&('apiKey' in args||JSON.stringify(args).includes(secret))){
+      unexpected.push('plaintext key in '+cmd);
+      throw Error('plaintext credential');
+    }
     if(cmd==='load_library')return JSON.stringify({rev:1,data:original});
     if(cmd==='save_download') {
       exported=Buffer.from(args.content,'base64').toString('utf8');
       return 'mock-download';
+    }
+    if(cmd==='model_key_status'||cmd==='save_model_key'){
+      const {slot,endpoints,apiKey}=args;
+      if(!['go','custom'].includes(slot)||!Array.isArray(endpoints)){
+        unexpected.push('invalid slot or endpoints for '+cmd);
+        throw Error('invalid key request');
+      }
+      const binding=JSON.stringify([...endpoints].sort());
+      if(cmd==='model_key_status')return slots.get(slot)===binding;
+      writes.push({slot,endpoints,removed:apiKey===''});
+      if(apiKey==='')slots.delete(slot);
+      else{
+        if(apiKey!==secret+'-'+slot)unexpected.push('wrong credential for '+slot);
+        slots.set(slot,binding);
+      }
+      return slots.has(slot);
+    }
+    if(cmd==='list_models'){
+      lists.push(args);
+      return ['deepseek-v4.1-flash'];
     }
     if(cmd!=='run_embeddings') {
       unexpected.push(cmd);
@@ -110,7 +139,7 @@ async function nativeTests(page) {
     assert.match(await scores.first().innerText(),/100%/);
   };
   const rebuild=async (accept=true)=>{
-    await el('#key').fill(secret);
+    assert.equal(await page.inputValue('#key'),'','stored credentials should never be read into the form');
     const request=page.waitForEvent('dialog');
     const click=el('#rebuild').click();
     const d=await request;
@@ -120,44 +149,77 @@ async function nativeTests(page) {
     await click;
     if(accept)assert.equal(await page.inputValue('#key'),'');
   };
-  const verifyCalls=(url,model)=>{
+  const forget=async accept=>{
+    const request=page.waitForEvent('dialog');
+    const click=el('#forgetKey').click();
+    const d=await request;
+    assert.equal(d.type(),'confirm');
+    assert(!d.message().includes(secret));
+    await (accept?d.accept():d.dismiss());
+    await click;
+  };
+  let thumbnail;
+  const verifyCalls=(url,model,slot)=>{
     const batch=calls.splice(0);
     assert.deepEqual(batch.map(c=>c.input.length),[32,3]);
     for(const c of batch) {
-      assert.deepEqual(Object.keys(c).sort(),['apiKey','endpoint','input','model']);
+      assert.deepEqual(Object.keys(c).sort(),['endpoint','input','keySlot','model']);
       assert.equal(c.endpoint,url);
       assert.equal(c.model,model);
-      assert.equal(c.apiKey,secret);
+      assert.equal(c.keySlot,slot);
+      const payload=JSON.stringify(c);
+      for(const value of [png,thumbnail,'私人草稿',...original.words[0].refs.flatMap(r=>[r.title,r.value])]){
+        assert(!payload.includes(value),'private material reached embedding request');
+      }
     }
     assert.deepEqual(batch.flatMap(c=>c.input),original.words.map(w=>[w.name,...w.tags].join(' / ')));
   };
   await page.goto(html('dist/index.html'));
   await el('.node.center').waitFor();
+  await page.waitForFunction(()=>document.querySelector('.node.center img')?.naturalWidth===320);
+  thumbnail=await el('.node.center img').getAttribute('src');
+  assert(thumbnail.startsWith('data:image/')&&thumbnail!==png);
   await modelSettings(page);
   const goUrl=await page.inputValue('#endpoint');
-  assert.equal(new URL(goUrl).hostname,'opencode.ai');
+  assert.equal(goUrl,'https://opencode.ai/inference/go/openai/v1/embeddings');
   assert.equal(await page.inputValue('#model'),'qwen3-embedding-8b');
+  await page.waitForFunction(()=>document.getElementById('llmModel').value==='deepseek-v4.1-flash');
+  assert.deepEqual(lists[0],{endpoint:'https://opencode.ai/inference/go/v1/models',keySlot:'none'});
+  await el('#key').fill(secret+'-go');
+  await el('#saveApi').click();
+  await el('#modal').waitFor({state:'hidden'});
+  assert.deepEqual(writes,[{slot:'go',endpoints:[],removed:false}]);
+  assert.equal(calls.length,0);
+  await modelSettings(page);
   await rebuild(false);
   assert.equal(calls.length,0,'cancelled confirmation still caused an invocation');
   await rebuild();
   await el('#status').filter({hasText:'已完成'}).waitFor();
-  verifyCalls(goUrl,'qwen3-embedding-8b');
+  verifyCalls(goUrl,'qwen3-embedding-8b','go');
   await ranked('词条1');
   await checkNoSecrets(page);
 
   await el('#customMode').click();
   await el('#endpoint').fill(endpoint);
   await el('#model').fill('mock-v2');
-  await el('#key').fill(secret);
-  await el('[data-pane="model"] .primary').filter({hasText:'保存配置'}).click();
-  assert.equal(calls.length,0,'saving configuration must not trigger a network request');
+  await el('#llmUrl').fill('');
+  await el('#llmModelsUrl').fill('');
+  await el('#llmModel').fill('');
+  await el('#key').fill(secret+'-custom');
+  await el('#saveApi').click();
+  await el('#modal').waitFor({state:'hidden'});
+  assert.deepEqual(writes,[
+    {slot:'go',endpoints:[],removed:false},
+    {slot:'custom',endpoints:[endpoint],removed:false}
+  ]);
+  assert.equal(calls.length,0,'saving configuration must not trigger vectorization');
   assert.equal(await scores.count(),0,'stale vectors remained active after switching providers');
   await checkNoSecrets(page);
   await modelSettings(page);
   assert.equal(await page.inputValue('#endpoint'),endpoint);
   await rebuild();
   await el('#status').filter({hasText:'已完成'}).waitFor();
-  verifyCalls(endpoint,'mock-v2');
+  verifyCalls(endpoint,'mock-v2','custom');
   await ranked('词条2');
 
   invalid=true;
@@ -169,6 +231,20 @@ async function nativeTests(page) {
   await ranked('词条2');
   await modelSettings(page);
   assert.equal(await page.inputValue('#model'),'mock-v2');
+  assert.equal(writes.length,2,'rebuilding or reloading unexpectedly rewrote credentials');
+  await forget(false);
+  assert.equal(writes.length,2,'cancelled deletion erased a key');
+  await forget(true);
+  await page.reload();
+  await ranked('词条2');
+  await modelSettings(page);
+  assert.equal(slots.has('custom'),false);
+  assert.equal(slots.has('go'),true);
+  assert.deepEqual(writes.map(w=>[w.slot,w.removed]),[['go',false],['custom',false],['custom',true]]);
+  invalid=false;calls.length=0;
+  await rebuild();
+  await el('#status').filter({hasText:'已完成'}).waitFor();
+  verifyCalls(endpoint,'mock-v2','none');
   await el('#goMode').click();
   assert.equal(await page.inputValue('#endpoint'),goUrl);
   await page.keyboard.press('Escape');
@@ -181,7 +257,7 @@ async function nativeTests(page) {
   assert.deepEqual(JSON.parse(exported).data,original);
   assert.deepEqual(unexpected,[],'model changes must not overwrite the source library');
   await checkNoSecrets(page);
-  console.log('PASS mock Tauri: explicit consent, batch input, provider switch, recovery and private data');
+  console.log('PASS mock Tauri: consent, key slots, deletion, keyless custom API, provider switch, recovery and private data');
 }
 
 async function browserTests(page) {
@@ -194,6 +270,15 @@ async function browserTests(page) {
   }};
   await page.goto(html('SuperEagle.html'));
   await el('.node.center').waitFor();
+  // Older builds kept the embedding and chat profiles in separate settings.
+  const oldChat={url:'https://chat.example.invalid/v1/chat/completions',modelsUrl:'https://chat.example.invalid/v1/models',model:'legacy-chat'};
+  await page.evaluate(({endpoint,oldChat})=>{
+    localStorage.setItem('abs-configuration-v1',JSON.stringify({
+      provider:'custom',go:{url:'https://opencode.ai/inference/go/openai/v1/embeddings',model:'qwen3-embedding-8b'},
+      custom:{url:endpoint,model:'legacy-vector'}
+    }));
+    localStorage.setItem('supereagle-language-v1',JSON.stringify({provider:'custom',auto:true,custom:oldChat}));
+  },{endpoint,oldChat});
   // Seed only v1's original record. V2 must read it without changing it.
   await page.evaluate(record=>new Promise((ok,no)=>{
     const tx=db.transaction('local','readwrite');
@@ -219,9 +304,20 @@ async function browserTests(page) {
   await el('.node.center[title="山脊"]').waitFor();
   assert.deepEqual(await el('.details-tags .tag').allTextContents(),['风景','地形']);
   await modelSettings(page);
-  await el('#key').fill(secret);
+  assert(await el('#key').isDisabled(),'web demo should not accept credentials');
+  assert.equal(await page.inputValue('#endpoint'),endpoint);
+  assert.equal(await page.inputValue('#model'),'legacy-vector');
+  assert.equal(await page.inputValue('#llmUrl'),oldChat.url);
+  assert.equal(await page.inputValue('#llmModelsUrl'),oldChat.modelsUrl);
+  assert.equal(await page.inputValue('#llmModel'),oldChat.model);
+  assert(await el('#llmAuto').isChecked());
   await el('#rebuild').click();
   await el('#status').filter({hasText:'模拟完成'}).waitFor();
+  const merged=await page.evaluate(()=>JSON.parse(localStorage.getItem('abs-configuration-v1')));
+  assert.equal(merged.custom.chatModel,oldChat.model);
+  assert.equal(merged.custom.chatUrl,oldChat.url);
+  assert.equal(merged.custom.modelsUrl,oldChat.modelsUrl);
+  assert.equal(merged.auto,true);
   await page.keyboard.press('Escape');
   await checkNoSecrets(page);
 

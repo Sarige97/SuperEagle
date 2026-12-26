@@ -1,4 +1,4 @@
-//! Explicit, one-shot model requests. Never persist credentials or inputs.
+//! Only the native side resolves a stored key, using the full approved endpoint.
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -7,7 +7,7 @@ use url::{Host, Url};
 const INVALID_URL: &str = "请填写不含账号、密码、查询参数和片段的 HTTPS 地址。本机也可用 HTTP。";
 const INVALID_RESULT: &str = "向量接口返回的数据格式、顺序或维度无效。";
 
-fn endpoint_url(text: &str) -> Result<Url, String> {
+pub(crate) fn endpoint_url(text: &str) -> Result<Url, String> {
     if text.len() > 4096
         || text
             .chars()
@@ -73,14 +73,38 @@ fn check_model(model: &str, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn request_key(slot: &str, endpoint: &str) -> Result<String, String> {
+    match slot {
+        "none" => Ok(String::new()),
+        "go" | "custom" => {
+            let key = crate::model_keys::for_request(slot, endpoint)?;
+            if key.is_empty() {
+                return Err("请到设置的「API 设置」中保存密钥。".into());
+            }
+            check_key(&key)?;
+            Ok(key)
+        }
+        _ => Err("未知的模型配置。".into()),
+    }
+}
+
+// The two model APIs accept plain strings only. Reject pasted inline media as well.
+fn valid_term(text: &str) -> bool {
+    if text.trim().is_empty() || text.chars().count() > 1000 {
+        return false;
+    }
+    let t = text.to_ascii_lowercase();
+    !["data:image/", ";base64,", "blob:", "<img ", "![", "file://"].iter().any(|p| t.contains(p))
+}
+
 fn request_body(model: &str, input: &[String], key: &str) -> Result<Vec<u8>, String> {
     check_model(model, key)?;
     if !(1..=32).contains(&input.len())
         || input
             .iter()
-            .any(|s| s.trim().is_empty() || s.chars().count() > 1000)
+            .any(|s| !valid_term(s))
     {
-        return Err("每批可提交 1 至 32 条非空文本，每条最多 1000 个字符。".into());
+        return Err("每批只接收 1 至 32 条纯文本，每条最多 1000 个字符，请移除嵌入的图片或文件。".into());
     }
     serde_json::to_vec(&serde_json::json!({"model":model,"input":input}))
         .map_err(|_| "无法生成向量请求。".into())
@@ -355,7 +379,6 @@ fn link_body(
     candidates: &[Value],
 ) -> Result<(Vec<u8>, HashSet<u64>), String> {
     const INVALID: &str = "请检查新词和候选词，最多可提交 32 个不同的候选。";
-    let valid_term = |s: &str| !s.trim().is_empty() && s.chars().count() <= 1000;
     check_model(model, key)?;
     if !valid_term(subject) || !(1..=32).contains(&candidates.len()) {
         return Err(INVALID.into());
@@ -429,9 +452,9 @@ fn suggested_links(raw: &[u8], allowed: &HashSet<u64>) -> Result<Vec<Value>, Str
 }
 
 #[tauri::command]
-pub async fn list_models(endpoint: String, api_key: String) -> Result<Vec<String>, String> {
+pub async fn list_models(endpoint: String, key_slot: String) -> Result<Vec<String>, String> {
     let url = endpoint_url(&endpoint)?;
-    check_key(&api_key)?;
+    let api_key = request_key(&key_slot, &endpoint)?;
     tauri::async_runtime::spawn_blocking(move || {
         let response = transport::request(&url, &api_key, None)?;
         model_ids(&response, &api_key)
@@ -444,11 +467,12 @@ pub async fn list_models(endpoint: String, api_key: String) -> Result<Vec<String
 pub async fn propose_links(
     endpoint: String,
     model: String,
-    api_key: String,
+    key_slot: String,
     subject: String,
     candidates: Vec<Value>,
 ) -> Result<Vec<Value>, String> {
     let url = endpoint_url(&endpoint)?;
+    let api_key = request_key(&key_slot, &endpoint)?;
     let (body, allowed) = link_body(&model, &api_key, &subject, &candidates)?;
     tauri::async_runtime::spawn_blocking(move || {
         let response = transport::request(&url, &api_key, Some(&body))?;
@@ -462,10 +486,11 @@ pub async fn propose_links(
 pub async fn run_embeddings(
     endpoint: String,
     model: String,
-    api_key: String,
+    key_slot: String,
     input: Vec<String>,
 ) -> Result<Vec<Vec<f32>>, String> {
     let url = endpoint_url(&endpoint)?;
+    let api_key = request_key(&key_slot, &endpoint)?;
     let body = request_body(&model, &input, &api_key)?;
     let count = input.len();
     tauri::async_runtime::spawn_blocking(move || {
@@ -479,6 +504,20 @@ pub async fn run_embeddings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_requests_only_accept_text_and_known_key_slots() {
+        let local = "http://127.0.0.1:10001/test";
+        assert_eq!(request_key("none", local).unwrap(), "");
+        assert!(request_key("invalid", local).is_err());
+        let normal = json!({"id":2,"name":"斑马","score":0.83});
+        for marker in ["data:image/jpeg;base64,abcd", "a DATA:IMAGE/png,b", "<img src='demo'>", "blob:demo", "file:///local/pic.png"] {
+            assert!(request_body("test", &[marker.into()], "").is_err());
+            assert!(link_body("test", "", marker, std::slice::from_ref(&normal)).is_err());
+            let row = json!({"id":2,"name":marker,"score":0.8});
+            assert!(link_body("test", "", "条纹", &[row]).is_err());
+        }
+    }
 
     #[test]
     fn model_lists_are_normalized_and_sanitized() {
@@ -573,13 +612,13 @@ mod tests {
         use std::time::Duration;
 
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}/zen/go/v1", server.local_addr().unwrap());
+        let base = format!("http://{}/inference/go", server.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
             for (method, path, reply) in [
-                ("GET", "models", br#"{"data":[{"id":"demo"}]}"#.to_vec()),
+                ("GET", "v1/models", br#"{"data":[{"id":"demo"}]}"#.to_vec()),
                 (
                     "POST",
-                    "chat/completions",
+                    "openai/v1/chat/completions",
                     chat_response(r#"[{"id":1,"reason":"黑白配色"}]"#),
                 ),
             ] {
@@ -593,7 +632,7 @@ mod tests {
                     assert_ne!(reader.read_line(&mut header).unwrap(), 0);
                     assert!(header.len() < 8192);
                 }
-                assert!(header.starts_with(&format!("{method} /zen/go/v1/{path} ")));
+                assert!(header.starts_with(&format!("{method} /inference/go/{path} ")));
                 let header = header.to_ascii_lowercase();
                 assert!(header.contains("authorization: bearer mock-token\r\n"));
                 let len: usize = header
@@ -615,7 +654,7 @@ mod tests {
                 stream.write_all(&reply).unwrap();
             }
         });
-        let models = endpoint_url(&format!("{base}/models")).unwrap();
+        let models = endpoint_url(&format!("{base}/v1/models")).unwrap();
         let raw = transport::request(&models, "mock-token", None).unwrap();
         assert_eq!(model_ids(&raw, "mock-token").unwrap(), ["demo"]);
         let (body, allowed) = link_body(
@@ -625,7 +664,7 @@ mod tests {
             &[json!({"id":1,"name":"象棋","score":0.68})],
         )
         .unwrap();
-        let chat = endpoint_url(&format!("{base}/chat/completions")).unwrap();
+        let chat = endpoint_url(&format!("{base}/openai/v1/chat/completions")).unwrap();
         let raw = transport::request(&chat, "mock-token", Some(&body)).unwrap();
         assert_eq!(
             suggested_links(&raw, &allowed).unwrap(),

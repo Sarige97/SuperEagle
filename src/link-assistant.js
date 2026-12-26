@@ -12,18 +12,15 @@ function openLinkAssistant(id=current){
  const pending=pool.filter(w=>cached[w.id]?.name!==vectorText(w));
  let ready=!!(lang.url&&lang.model&&embedding.url&&embedding.model);
  try{new URL(lang.url);new URL(embedding.url)}catch{ready=false}
- const go=config.provider==='go',sameKey=go&&lang.provider==='go'&&
-   [lang.url,embedding.url].every(u=>{try{return new URL(u).origin==='https://opencode.ai'}catch{return false}});
- const first=!!pending.length, keyInput=(name,label)=>`<label>${label}<input autocomplete="off" type="password" placeholder="仅用于本次分析" id="${name}"></label>`;
+ const first=!!pending.length, provider=config.provider;
  dialog('帮我找关联',`<div id="analyzeBody">
   <div class="row linkFocus">${thumb(id)}<b class="cut grow">${itemName(id)}</b><span class="hint">${eligible.length} 个可选词</span></div>
   ${nativeMode?`<div class="list">
     <button class="modelSummary" onclick="settings('model')"><span>向量模型</span><strong class="grow cut">${esc(embedding.model||'去设置')}</strong>${icon('next')}</button>
-    <button class="modelSummary" onclick="settings('language')"><span>语言模型</span><strong class="grow cut">${esc(lang.model||'去设置')}</strong>${icon('next')}</button>
+    <button class="modelSummary" onclick="settings('model')"><span>语言模型</span><strong class="grow cut">${esc(lang.model||'去设置')}</strong>${icon('next')}</button>
   </div>
-  <p class="info">${ready?(first?'向 '+esc(new URL(embedding.url).origin)+' 发送 '+pending.length+' 个新增或改动的词名及标签，补齐向量。':'已有向量可直接使用。')+'按相似度排序，将当前词和最多 '+Math.min(32,eligible.length)+' 个候选词的名称、标签及分数发给 '+esc(new URL(lang.url).origin)+'，请它筛选并拟定连线文字。服务商可能计费或保留输入。':'请先配置两个模型，也可以直接用本地推荐。'}</p>
-  ${ready&&first&&!sameKey?keyInput('embeddingSecret','向量 API Key'):''}
-  ${ready?keyInput('languageSecret',sameKey&&first?'OpenCode Go API Key':'语言模型 API Key'):''}`:
+  <p class="info">${ready?(first?'向 '+esc(new URL(embedding.url).origin)+' 发送 '+pending.length+' 个新增或改动的词名及标签，补齐向量。':'已有向量可直接使用。')+'只用文字。按相似度排序，将当前词和最多 '+Math.min(32,eligible.length)+' 个候选词的名称、标签及分数发给 '+esc(new URL(lang.url).origin)+'，请它筛选并拟定连线文字。图片和笔记不会发送，服务商可能计费。':'在 API 设置中配置一次即可复用，也可直接使用本地推荐。'}</p>
+  <button id="openApi" class="minor" onclick="settings(\'model\')">API 设置</button>`:
   '<p class="info">网页预览用本地线索演示批量关联。桌面版可让模型筛选候选词并起连线名。</p>'}
   <p class="hint" role="status" id="analyzeStatus">只有勾选并确认后才会添加连线。</p>
   <div class="actions"><button class="secondary" onclick="modal.close()">取消</button>
@@ -40,14 +37,13 @@ function openLinkAssistant(id=current){
  const body=$('analyzeBody'),status=$('analyzeStatus'),run=$('runProposals');
  run.onclick=async()=>{
   if(building){status.textContent='另一个分析任务正在运行，请稍后再试。';return}
-  const key=$('languageSecret').value.trim(),vecKey=sameKey?key:($('embeddingSecret')?.value.trim()||'');
-  if(!key&&lang.provider==='go')return check($('languageSecret'),'请填写本次分析使用的密钥。');
-  if(first&&go&&!vecKey)return check($('embeddingSecret'),'请填写向量模型密钥。');
   const active=()=>body.isConnected&&modal.open&&identity()===indexId;
   for(const input of body.querySelectorAll('input'))input.value='';
   for(const b of body.querySelectorAll('button'))b.disabled=true;
   building=true;
   try{
+   const keySlot=await activeKeySlot(provider,embedding);
+   if(!active())return;
    const rows={};let dims=0;
    for(const w of pool)if(cached[w.id]?.name===vectorText(w)){
     rows[w.id]=cached[w.id];dims=rows[w.id].v.length
@@ -57,7 +53,7 @@ function openLinkAssistant(id=current){
     const chunk=pending.slice(i,i+32);
     status.textContent='正在补齐向量 · '+i+' / '+pending.length;
     const input=chunk.map(vectorText);
-    const vectors=await window.__TAURI__.core.invoke('run_embeddings',{endpoint:embedding.url,model:embedding.model,apiKey:vecKey,input});
+    const vectors=await window.__TAURI__.core.invoke('run_embeddings',{endpoint:embedding.url,model:embedding.model,keySlot,input});
     if(!active())return;
     if(!Array.isArray(vectors)||vectors.length!==chunk.length)throw Error('向量数量不符。');
     vectors.forEach((v,j)=>{
@@ -80,7 +76,7 @@ function openLinkAssistant(id=current){
    }).sort((a,b)=>b.score-a.score).slice(0,32);
    status.textContent='正在筛选候选词并拟定连线文字…';
    const proposals=await window.__TAURI__.core.invoke('propose_links',{
-    endpoint:lang.url,model:lang.model,apiKey:key,subject:rows[id].name,candidates:nearest
+    endpoint:lang.url,model:lang.model,keySlot,subject:rows[id].name,candidates:nearest
    });
    if(!active())return;
    const reasons=new Map(proposals.filter(r=>typeof r?.reason==='string'&&r.reason.trim()).map(r=>[r.id,r.reason.trim().slice(0,40)]));

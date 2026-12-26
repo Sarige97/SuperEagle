@@ -1,6 +1,12 @@
-// Network access is exclusively an explicit native command. Never persist a key or include it in backups.
-const defaults={provider:'go',go:{url:'https://opencode.ai/inference/go/openai/v1/embeddings',model:'qwen3-embedding-8b'},custom:{url:'',model:''}};
-let config=structuredClone(defaults),draft,vecIndex=null,vectorDb,building=false;
+// Secrets are only written by the native save_model_key command. No keys in settings or backups.
+const goBase='https://opencode.ai/inference/go';
+const goFlash='deepseek-v4.1-flash';
+const defaults={
+ provider:'go',auto:false,
+ go:{url:goBase+'/openai/v1/embeddings',model:'qwen3-embedding-8b',chatUrl:goBase+'/openai/v1/chat/completions',chatModel:'',modelsUrl:goBase+'/v1/models'},
+ custom:{url:'',model:'',chatUrl:'',chatModel:'',modelsUrl:'',requiresKey:false}
+};
+let config=structuredClone(defaults),vecIndex=null,vectorDb,building=false;
 const nativeMode=!!window.__TAURI__;
 const prefs={depth:4,labels:'all',ideas:true,motion:true};
 try{
@@ -24,12 +30,25 @@ function configureView(){
 function configTab(tab){
  for(const section of modal.querySelectorAll('[data-pane]'))section.hidden=section.dataset.pane!==tab;
  for(const btn of modal.querySelectorAll('[data-tab]'))btn.setAttribute('aria-pressed',btn.dataset.tab===tab);
- if(tab==='language')languageSettings.open();
- else if($('llmKey'))$('llmKey').value=''
+ if(tab==='model')apiSettings.open();
+ else if($('key'))$('key').value=''
 }
+// Read v0.2's separate profiles without touching the original word library or vector cache.
 try{
- const old=JSON.parse(localStorage.getItem('abs-configuration-v1'));
- if(old&&['go','custom'].includes(old.provider)&&old.go&&old.custom)config=old
+ const old=JSON.parse(localStorage.getItem('abs-configuration-v1'))||{};
+ const chat=JSON.parse(localStorage.getItem('supereagle-language-v1'))||{};
+ if(old.provider==='custom')config.provider='custom';
+ config.auto=Boolean(old.auto??chat.auto);
+ for(const id of ['go','custom']){
+  const p=config[id],v=old[id]||{},l=chat[id]||{};
+  const text=t=>typeof t==='string'?t.trim():'';
+  p.model=text(v.model)||p.model;
+  p.chatModel=text(v.chatModel??l.model);
+  if(id==='custom'){
+   p.url=text(v.url);p.chatUrl=text(v.chatUrl??l.url);p.modelsUrl=text(v.modelsUrl??l.modelsUrl);
+   p.requiresKey=v.requiresKey===true
+  }
+ }
 }catch{}
 const identity=()=>JSON.stringify([config.provider,config[config.provider].url,config[config.provider].model]);
 const vectorText=w=>Array.from([w.name,...w.tags].join(' / ')).slice(0,1000).join('');
@@ -68,12 +87,10 @@ async function restoreIndex(){
  }catch{}
 }
 function settings(tab='view'){
- draft=structuredClone(config);
  dialog('设置',`
  <div class="row settings-tabs">
  <button data-tab="view" onclick="configTab('view')">外观与画布</button>
- <button data-tab="model" onclick="configTab('model')">向量模型</button>
- <button data-tab="language" onclick="configTab('language')">语言模型</button>
+ <button data-tab="model" onclick="configTab('model')">API 设置</button>
  <button data-tab="data" onclick="configTab('data')">数据管理</button>
  </div>
  <div data-pane="view">
@@ -84,18 +101,7 @@ function settings(tab='view'){
  <label class="row option"><input type="checkbox" id="defMotion" ${prefs.motion?'checked':''}>切换中心时平滑移动</label>
  <div class="actions"><button class="secondary" onclick="resetPositions()">还原节点位置</button><button class="primary" onclick="configureView()">保存设置</button></div>
  </div>
- <div data-pane="model" hidden>
- <h3>自动关联 · 向量模型</h3>
- <div class="info">${nativeMode?'默认只在本机推荐。点「重新向量化」并确认后，会将词名和标签发给所选接口。不会发送笔记、图片、附件或手动连线。':'网页预览使用本地推荐。桌面版可连接真实模型，本页仅模拟配置。'}</div>
- <div class="row"><button class="grow secondary" id="goMode" onclick="selectMode('go')">OpenCode Go</button><button class="grow secondary" id="customMode" onclick="selectMode('custom')">通用 API</button></div>
- <label>向量接口地址<input id="endpoint" placeholder="https://example.com/v1/embeddings" autocomplete="off"></label>
- <label>模型名称<input id="model" placeholder="输入 Embedding 模型 ID" list="models"></label>
- <datalist id="models"><option value="qwen3-embedding-8b"><option value="text-embedding-3-small"><option value="gemini-embedding-2"></datalist>
- <label>API Key<input type="password" autocomplete="off" placeholder="${nativeMode?'仅本次请求使用，不会保存':'演示模式，请勿填写真实密钥'}" id="key"></label>
- <div class="actions"><button class="secondary" id="rebuild" onclick="saveConfig(true)" ${building?'disabled':''}>${nativeMode?'':'模拟'}重新向量化</button><button class="primary" onclick="saveConfig(false)">保存配置</button></div>
- <p id="status" role="status" class="purple">${building?'正在生成向量…':vecIndex?.identity===identity()?'已启用本地向量索引 · '+data.words.filter(w=>vecIndex.rows[w.id]?.name===vectorText(w)).length+' / '+data.words.length+' 个词':'当前使用本地联想'}</p>
- </div>
- <div data-pane="language" hidden></div>
+ <div data-pane="model" hidden></div>
  <div data-pane="data" hidden>
  <div class="row"><h3 class="grow">本地原始数据</h3><button class="minor" onclick="importBackup()">导入备份</button><button class="minor" onclick="backup()">导出备份</button></div>
  <p class="hint">${data.words.length} 个关键词 · ${data.edges.length} 条关联 · ${data.words.reduce((k,w)=>k+w.pics.length,0)} 张参考图<br>切换模型会停用旧索引，原始资料始终保留。更改词名或标签后可重新向量化。</p>
@@ -105,37 +111,9 @@ function settings(tab='view'){
  $('lineNames').value=prefs.labels;
  $('themeChoice').value=document.documentElement.classList.contains('light')?'light':'dark';
  configTab(tab);
- selectMode(config.provider,true)
 }
-function selectMode(k,init=false){
- if(!init)readDraft();
- draft.provider=k;
- for(const m of ['go','custom'])$(m+'Mode').className='grow '+(k===m?'primary':'secondary');
- $('endpoint').value=draft[k].url;$('model').value=draft[k].model;$('key').value='';
- if(!init)$('status').textContent=''
-}
-function readDraft(){draft[draft.provider]={url:$('endpoint').value.trim(),model:$('model').value.trim()}}
-async function saveConfig(build){
- readDraft();const {url,model}=draft[draft.provider];
- let endpoint;
- try{
-  endpoint=new URL(url);
-  const local=['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname);
-  if((endpoint.protocol!=='https:'&&!(local&&endpoint.protocol==='http:'))||/[?#]/.test(url)||endpoint.username||endpoint.password)throw Error()
- }catch{return check($('endpoint'),'请填 HTTPS 或本机 HTTP 地址，地址中不要放参数或凭证。')}
- if(!model)return check($('model'),'请填写模型名称');
- if(build&&building)return;
- const key=$('key').value.trim();
- if(build&&nativeMode){
-  if(!key&&draft.provider==='go')return check($('key'),'请输入本次使用的密钥。');
-  if(!confirm('向 '+endpoint.origin+' 发送 '+data.words.length+' 个词名和标签，用 '+model+' 生成向量？服务商可能计费并按其政策处理输入。'))return
- }
- const next=structuredClone(config);
- next.provider=draft.provider;next[next.provider]={url,model};
- config=next;$('key').value='';
- try{localStorage.setItem('abs-configuration-v1',JSON.stringify(config))}catch{$('status').textContent='浏览器禁止保存配置，本次设置仅在此页有效。';return}
- render();
- if(!build){modal.close();toast('已保存配置，未存储密钥');return}
+async function rebuildVectors(keySlot){
+ const {url,model}=config[config.provider];
  const words=data.words.map(w=>({id:w.id,name:vectorText(w)})),id=identity(),status=$('status');
  if(!nativeMode){status.textContent='模拟完成 · '+words.length+' 个词条，原始数据未改动。';return}
  building=true;$('rebuild').disabled=true;
@@ -145,7 +123,7 @@ async function saveConfig(build){
    if(identity()!==id)throw Error('配置已切换，已中止旧任务。');
    const chunk=words.slice(i,i+32);
    status.textContent='正在向量化 · '+i+' / '+words.length;
-   const vectors=await window.__TAURI__.core.invoke('run_embeddings',{endpoint:url,model,apiKey:key,input:chunk.map(w=>w.name)});
+   const vectors=await window.__TAURI__.core.invoke('run_embeddings',{endpoint:url,model,keySlot,input:chunk.map(w=>w.name)});
    if(vectors.length!==chunk.length)throw Error('返回的向量数量不匹配。');
    vectors.forEach((v,j)=>{
     const norm=Math.sqrt(v.reduce((a,b)=>a+b*b,0));dims=dims||v.length;

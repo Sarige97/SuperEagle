@@ -2,6 +2,7 @@
 
 mod embedding;
 mod library_store;
+mod model_keys;
 mod runtime;
 
 use base64::Engine;
@@ -183,6 +184,8 @@ fn run() -> tauri::Result<()> {
             library_store::load_previous_library,
             library_store::save_library,
             embedding::run_embeddings,
+            model_keys::model_key_status,
+            model_keys::save_model_key,
             embedding::list_models,
             embedding::propose_links,
             open_reference,

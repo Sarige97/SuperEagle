@@ -61,7 +61,7 @@ const bind=server=>new Promise((resolve,reject)=>{
     const invoke=window.__TAURI__.core.invoke;
     const disk=await invoke('load_library');
     if(disk&&!JSON.parse(disk).data.words.length)throw Error('unreadable database');
-    const vectors=await invoke('run_embeddings',{endpoint,model:'local-test',apiKey:'',input:['test A','test B']});
+    const vectors=await invoke('run_embeddings',{endpoint,model:'local-test',keySlot:'none',input:['test A','test B']});
     return {title:document.title,clean:!dirty,coverTokens:typeof coverSeq==='number',words:data.words.length, nodes:document.querySelectorAll('.node').length,vectors}
    },endpoint);
    assert(result.clean&&result.words>=1);
@@ -70,16 +70,21 @@ const bind=server=>new Promise((resolve,reject)=>{
    assert.deepEqual(input.input,['test A','test B']);
    const extra=await page.evaluate(async endpoint=>{
     const invoke=window.__TAURI__.core.invoke,base=endpoint.replace(/embeddings$/,'');
-    const models=await invoke('list_models',{endpoint:base+'models',apiKey:''});
-    const links=await invoke('propose_links',{endpoint:base+'chat/completions',apiKey:'',model:models[0],subject:'测试甲',
+    const models=await invoke('list_models',{endpoint:base+'models',keySlot:'none'});
+    const links=await invoke('propose_links',{endpoint:base+'chat/completions',keySlot:'none',model:models[0],subject:'测试甲',
        candidates:[{id:9,name:'测试乙',score:.81}]});
     return {models,links}
    },endpoint);
    assert.deepEqual(extra,{models:['local-test'],links:[{id:9,reason:'颜色相似'}]});
+   // An empty custom profile avoids any request to the public Go model list
+   // and doesn't open an actual user credential.
+   await page.evaluate(()=>{config.provider='custom';config.custom=structuredClone(defaults.custom)});
    await page.locator('button[title="设置"]').click();
    await page.locator('[data-tab="model"]').click();
    await page.waitForSelector('#rebuild');
    assert.equal(await page.locator('#key').inputValue(),'');
+   assert.equal(await page.locator('#modal input[type="password"]').count(),1);
+   assert.equal(await page.locator('#llmModel').count(),1);
    assert.deepEqual(errors,[]);
    console.log('Native WebView2 loaded, storage read, mock request, settings OK',result.title,'WebView2',browser.version());
    await page.evaluate(()=>{setTimeout(()=>window.__TAURI__.window.getCurrentWindow().destroy(),50)});
