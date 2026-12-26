@@ -1,0 +1,15 @@
+.linkFocus{background:var(--sub);border:1px solid var(--line);padding:10px;border-radius:9px}
+.linkFocus .art,.proposal .art{width:36px;height:36px;border-radius:7px;flex:none}
+.modelSummary{display:flex;align-items:center;width:100%;font-size:13px;gap:12px;padding:9px}
+.modelSummary strong{text-align:right;font-weight:500;color:var(--p)}
+.modelSummary svg{width:15px}
+#proposals{max-height:45vh;overflow:auto;padding-right:5px;scrollbar-gutter:stable}
+.proposal{border-top:1px solid var(--line);padding:8px 1px;gap:5px}
+.proposal label{margin:0;cursor:pointer;min-width:0}
+.proposal input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:var(--solid);margin:0}
+.proposal:has(input:checked){background:var(--soft)}
+.proposal small,.proposal strong{display:block;max-width:100%}
+.proposal small{font-weight:400;margin-top:3px}
+.proposal .labelInput{margin:0;width:42%;font-size:13px;padding:7px}
+@media(max-width:420px){.proposal .art{display:none}.proposal .labelInput{font-size:12px}}
+

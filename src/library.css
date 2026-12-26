@@ -1,0 +1,190 @@
+#library {
+  background: var(--canvas);
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 22px clamp(16px, 2.3vw, 36px) 32px;
+  scrollbar-width: thin;
+}
+.lib-top h1 { font-size: 21px; }
+.lib-modes { gap: 2px; }
+.lib-modes .icon { width: 30px; height: 30px; border-radius: 5px; }
+.lib-modes .icon[aria-pressed=true] { background: var(--soft); color: var(--p); }
+.lib-modes svg { width: 16px; height: 16px; }
+.lib-filters {
+  padding: 16px 0 13px;
+  border-bottom: 1px solid var(--line);
+  align-items: start;
+}
+.lib-strip {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 7px;
+}
+.lib-strip.expanded { flex-wrap: wrap; max-height: 30vh; overflow-y: auto; scrollbar-width: thin; }
+.lib-strip button {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  max-width: min(210px,100%);
+  font-size: 13px;
+}
+.lib-strip button:focus-visible { outline-offset: -2px; }
+.lib-strip button[aria-pressed=true],
+.lib-strip button[aria-pressed=true] small,
+.lib-strip button:hover small { color: var(--p); background: var(--soft); }
+.lib-strip small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.lib-expand.icon { height: 30px; width: 30px; border-radius: 5px; background: var(--surface); }
+.lib-expand svg { width: 16px; height: 16px; }
+.lib-summary { justify-content: space-between; margin: 9px 0 -7px; }
+.lib-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: min(12vh,100px) 0;
+}
+#library .grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
+  gap: 14px;
+  margin-top: 17px;
+}
+#library .card {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: none;
+  cursor: pointer;
+  transition: background .16s, border-color .16s;
+}
+#library .card:is(:hover, :focus-within) { border-color: var(--p); background: var(--hover); }
+#library .card.selected { background: var(--soft); border-color: var(--p); box-shadow: 0 0 0 1px var(--p); }
+#library .card.selected strong { color: var(--p); }
+.lib-open { display: block; width: 100%; text-align: left; border-radius: 7px; }
+.lib-open:enabled:hover { background: transparent; color: var(--ink); }
+.lib-cover { display: grid; place-items: center; aspect-ratio: 1.25; overflow: hidden; border-radius: 7px 7px 0 0; }
+#library .lib-open .art { height: 100%; width: 100%; border-radius: 0; font-size: 34px; }
+#library .lib-open .art.sprite { height: auto; aspect-ratio: 1; }
+.lib-cover { grid-template-rows: minmax(0,1fr); grid-template-columns: minmax(0,1fr); }
+#library .lib-open .row { padding: 9px 10px 0; gap: 5px; }
+.lib-open strong { font-size: 14px; }
+.lib-open small { font-size: 11px; }
+.lib-note { display: none; }
+.lib-tags, #selectedTags, #knownTags { display: flex; align-items: center; gap: 5px; }
+.lib-tags { padding: 6px 10px 10px; }
+.lib-tags .tag, .lib-tags .minor {
+  padding: 2px 6px;
+  color: var(--muted);
+  background: var(--sub);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.lib-tags .tag { display: block; }
+.lib-tags .minor { flex: none; }
+.lib-edit.icon {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 28px;
+  height: 28px;
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 5px;
+  box-shadow: var(--shadow);
+}
+.lib-edit svg, .lib-clear svg { width: 15px; height: 15px; }
+@media (hover:hover) {
+  #library:not(.lib-compact) .card:not(:hover, :focus-within) .lib-edit { opacity: 0; }
+}
+#library.lib-compact .grid { grid-template-columns: 1fr; gap: 5px; }
+#library.lib-compact .card {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0,1fr) minmax(74px, 26%) 30px;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 6px;
+}
+.lib-compact .lib-open {
+  display: grid;
+  grid-template-columns: 45px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 10px;
+}
+.lib-compact .lib-cover {
+  grid-row: span 2;
+  aspect-ratio: 1;
+  border-radius: 5px;
+}
+#library.lib-compact .lib-open .art { font-size: 16px; }
+#library.lib-compact .lib-open .row, .lib-compact .lib-tags { padding: 0; }
+.lib-compact .lib-note { display: block; min-width: 0; font-size: 12px; color: var(--muted); }
+.lib-compact .lib-edit.icon { position: static; background: none; box-shadow: none; }
+header .lib-clear.icon { width: 20px; height: 20px; border-radius: 4px; }
+#results .quick-active { color: var(--p); background: var(--soft); }
+#results .lib-more { justify-content: center; font-size: 12px; color: var(--p); }
+.tag-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--sub);
+  padding: 7px;
+}
+.tag-field:focus-within { outline: 2px solid var(--p); outline-offset: 1px; }
+#selectedTags { display: contents; }
+#knownTags {
+  margin-top: 8px;
+  flex-wrap: wrap;
+  max-height: 90px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+#knownTags:empty { display: none; }
+#knownTags .tag, #selectedTags .tag {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: 5px;
+  padding: 4px 7px;
+  gap: 4px;
+}
+#knownTags .tag { color: var(--muted); background: var(--sub); }
+#selectedTags .tag, #knownTags .tag:hover { color: var(--p); background: var(--soft); }
+#selectedTags .tag:hover { box-shadow: inset 0 0 0 1px var(--p); }
+#knownTags .tag:focus-visible { outline-offset: -2px; }
+#knownTags svg, #selectedTags svg { width: 13px; height: 13px; }
+#tagInput {
+  flex: 1 0 210px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px;
+  font-size: 13px;
+  line-height: 20px;
+  margin: 0;
+  background: transparent;
+  outline: none;
+  border: 0;
+}
+@media(max-width:760px) {
+  #library { padding: 15px 12px 24px; }
+  .lib-top { gap: 7px; }
+  .lib-top h1 { font-size: 18px; }
+  .lib-top .hint { font-size: 11px; }
+  .lib-filters { padding: 12px 0; }
+  #library .grid { gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(142px, 45%), 1fr)); }
+  #library .lib-open .row { padding-inline: 7px; }
+  .lib-tags { padding-inline: 7px; gap: 3px; }
+  .lib-tags .tag, .lib-tags .minor { padding-inline: 4px; }
+}

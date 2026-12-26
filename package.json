@@ -1,0 +1,13 @@
+{
+  "name":"super-eagle",
+  "version":"0.2.0",
+  "private":true,
+  "scripts":{
+    "build":"node build.cjs",
+    "test":"node tests/smoke.cjs && node tests/embeddings.cjs && node tests/proposals.cjs",
+    "test:scale":"node tests/scale.cjs",
+    "typecheck":"tsc --noEmit --skipLibCheck --target ES2022 --moduleResolution bundler --module preserve src/graph.ts"
+  },
+  "dependencies":{"vue":"^3.5.20"},
+  "devDependencies":{"typescript":"~5.9.3","esbuild":"^0.27.0","playwright-core":"^1.54.0"}
+}

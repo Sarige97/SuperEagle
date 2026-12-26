@@ -1,0 +1,10 @@
+#llmEndpoints summary{cursor:pointer;color:var(--p);font-size:13px}
+#llmEndpoints input[readonly]{color:var(--body);font-size:12px}
+#llmChoices,#llmRefresh{width:102px;flex:none;min-width:0}
+.llm-line input,.llm-line select{margin:0}
+.llm-line button{align-self:stretch}
+[data-pane="language"] .hint{margin:7px 0;line-height:1.6;overflow-wrap:anywhere}
+@media(max-width:400px){
+ .settings-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ #llmChoices,#llmRefresh{width:88px;padding:6px}
+}

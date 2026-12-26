@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>SuperEagle</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<header>
+ <div class="row brand"><svg viewBox="-24 -24 48 48" id="logo"></svg><strong>SuperEagle</strong></div>
+ <button class="icon" id="navButton" onclick="toggleNav()" title="切换分类栏" data-i="leftpanel"></button>
+ <div class="row history">
+ <button id="back" title="上一步" onclick="walk(-1)" data-i="back"></button>
+ <button id="next" title="下一步" onclick="walk(1)" data-i="next"></button>
+ </div>
+ <span class="cut" id="viewName">联想画布</span>
+ <div class="search"><span class="row" data-i="search"></span><input id="q" placeholder="搜索关键词、标签或笔记" autocomplete="off" aria-label="搜索关键词、标签或笔记"><kbd>/</kbd><div id="results"></div></div>
+ <div class="row utilities">
+ <button class="icon" id="theme" title="切换明暗" onclick="setTheme()"></button>
+ <button class="icon optional" title="在另一台设备打开" onclick="syncDemo()" data-i="sync"></button>
+ <button class="icon" title="设置" onclick="settings()" data-i="gear"></button>
+ <button class="icon" id="detailButton" title="切换详情栏" onclick="showPanel(panel.hidden)" data-i="panel"></button>
+ <i class="sep"></i>
+ <button class="primary" onclick="edit()" data-i="plus">新建<span class="optional">关键词</span></button>
+ </div>
+</header>
+<main id="main">
+ <div id="scrim" onclick="closeDrawers()"></div>
+ <nav id="nav" aria-label="工作区">
+ <div class="nav-scroll">
+ <button id="canvasTab" onclick="backToGraph()" data-i="graph">联想画布</button>
+ <button id="libTab" onclick="openTag('')" data-i="grid">全部词条<small id="allCount"></small></button>
+ <div class="nav-title"><span>收藏</span><span class="grow"></span><span class="hint" id="starCount"></span></div>
+ <div id="favorites"></div>
+ <div class="nav-title"><span>分类标签</span><span class="grow"></span><button title="筛选分类" onclick="toggleFilter()" data-i="search"></button></div>
+ <input id="filterTags" hidden oninput="filterNav()" placeholder="查找分类…" aria-label="查找分类">
+ <div id="tagList"></div>
+ </div>
+ <div class="nav-bottom"><button onclick="backup()" data-i="download">导出备份</button><button onclick="importBackup()" data-i="upload">导入</button></div>
+ </nav>
+ <div id="field">
+ <div id="world"><svg id="lines"></svg><div id="labels"></div></div>
+ <div class="tools tl">
+ <button title="回到起点" onclick="go(data.words[0].id,!compact(),true)" data-i="home"></button>
+ <i class="sep"></i><button id="pathToggle" onclick="showTrail()" title="查看浏览路径"></button>
+ </div>
+ <div class="tools tr">
+ <button id="less" title="减少一层" onclick="depthBy(-1)" data-i="back"></button>
+ <span id="depth" class="row"></span>
+ <button id="more" title="增加一层" onclick="depthBy(1)" data-i="next"></button>
+ <i class="sep"></i><button id="idea" title="显示或隐藏推荐连线" onclick="ideas=!ideas;layout()" data-i="spark"></button>
+ </div>
+ <div class="tools bl"><button title="缩小" onclick="zoom(.84)" data-i="minus"></button><button id="percent" title="原始大小" onclick="zoom(1/scale)">100%</button><button title="放大" onclick="zoom(1.19)" data-i="plus"></button><i class="sep"></i><button title="适应画布" onclick="fit()" data-i="fit"></button><button title="操作说明" onclick="help()" data-i="help"></button></div>
+ <div class="leg br"><span>手动关联</span><span>智能推荐</span></div>
+ </div>
+ <div id="library" hidden></div>
+ <aside id="panel"></aside>
+</main>
+<dialog id="modal"></dialog><div id="toast" role="status" hidden></div><div id="warning" role="alert" hidden></div>
+<script>/*SCRIPT*/</script>
+</body></html>

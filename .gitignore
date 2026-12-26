@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.env
+.env.*
+/versions/
+/v1/
+/SuperEagle.html
+/AmazingBrainStorm.html
+library*.json
+SuperEagle-*.json
